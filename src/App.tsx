@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { 
   collection, 
   getDocs, 
   getDoc,
+  setDoc,
   query, 
   where, 
   orderBy, 
@@ -22,6 +23,7 @@ import { TickerLogo } from './components/TickerLogo';
 import { AthAlertsPanel } from './components/AthAlertsPanel';
 import { Transaction, TransactionType, Currency, PortfolioItem, AthStockData } from './types';
 import { cn } from './lib/utils';
+import { getBangkokNow, sendAthTelegramDirect } from './lib/athAlertFormatter';
 import { 
   Plus, 
   Search, 
@@ -143,6 +145,20 @@ export default function App() {
   const [athTelegramStatus, setAthTelegramStatus] = useState<string | null>(null);
   const [athSendingTelegram, setAthSendingTelegram] = useState(false);
   const [portfolioAthOnly, setPortfolioAthOnly] = useState(false);
+  const [telegramConfig, setTelegramConfig] = useState<{ token: string; chatId: string }>({
+    token: '',
+    chatId: '',
+  });
+  const [autoTelegramEnabled, setAutoTelegramEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('ath_auto_tg_enabled') === 'true';
+  });
+  const [autoOnlyWhenMatch, setAutoOnlyWhenMatch] = useState<boolean>(() => {
+    return localStorage.getItem('ath_auto_tg_only_match') !== 'false';
+  });
+  const [autoLastSentDate, setAutoLastSentDate] = useState<string | null>(() => {
+    return localStorage.getItem('ath_auto_tg_last_date');
+  });
+  const autoTriggerLockRef = useRef<string | null>(null);
 
   // Auth Listener
   useEffect(() => {
@@ -203,6 +219,58 @@ export default function App() {
   useEffect(() => {
     fetchTransactions();
   }, [fetchTransactions]);
+
+  // Load Telegram & Auto 11:30 ATH Alert Settings from Firestore once on sign-in
+  useEffect(() => {
+    if (!user) {
+      setTelegramConfig({ token: '', chatId: '' });
+      return;
+    }
+
+    let cancelled = false;
+    const loadUserSettings = async () => {
+      try {
+        const userSnap = await getDoc(doc(db, 'users', user.uid));
+        if (cancelled || !userSnap.exists()) return;
+        const data = userSnap.data();
+        if (data?.telegram) {
+          setTelegramConfig({
+            token: String(data.telegram.token || ''),
+            chatId: String(data.telegram.chatId || ''),
+          });
+        }
+        if (data?.athAlertSettings) {
+          const s = data.athAlertSettings;
+          if (typeof s.enabled === 'boolean') {
+            setAutoTelegramEnabled(s.enabled);
+            localStorage.setItem('ath_auto_tg_enabled', String(s.enabled));
+          }
+          if (typeof s.thresholdPct === 'number') {
+            setAthThresholdPct(s.thresholdPct);
+            localStorage.setItem('ath_threshold_pct', String(s.thresholdPct));
+          }
+          if (typeof s.onlyWhenMatch === 'boolean') {
+            setAutoOnlyWhenMatch(s.onlyWhenMatch);
+            localStorage.setItem('ath_auto_tg_only_match', String(s.onlyWhenMatch));
+          }
+          if (typeof s.lastSentDate === 'string' && s.lastSentDate) {
+            const todayBkk = getBangkokNow().dateStr;
+            const localSent = localStorage.getItem('ath_auto_tg_last_date');
+            const resolvedDate = localSent === todayBkk ? localSent : s.lastSentDate;
+            setAutoLastSentDate(resolvedDate);
+            localStorage.setItem('ath_auto_tg_last_date', resolvedDate);
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load user ATH settings:', err);
+      }
+    };
+
+    loadUserSettings();
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   // Portfolio Logic
   const portfolio = useMemo(() => {
@@ -284,10 +352,10 @@ export default function App() {
     return map;
   }, [athResults]);
 
-  const checkAllTimeHigh = useCallback(async (tickersToCheck: string[], forceRefresh = false) => {
+  const checkAllTimeHigh = useCallback(async (tickersToCheck: string[], forceRefresh = false): Promise<AthStockData[]> => {
     if (tickersToCheck.length === 0) {
       setAthResults([]);
-      return;
+      return [];
     }
 
     const cacheKey = 'ath_google_finance_cache_v1';
@@ -307,7 +375,7 @@ export default function App() {
             );
             setAthResults(filtered);
             setAthLastCheckedAt(parsed.checkedAt);
-            return;
+            return filtered;
           }
         }
       } catch {
@@ -416,8 +484,10 @@ export default function App() {
           );
         }
       }
+      return results;
     } catch (err) {
       setAthError(err instanceof Error ? err.message : 'ไม่สามารถดึงข้อมูลจาก Google Finance ได้');
+      return [];
     } finally {
       setAthLoading(false);
     }
@@ -483,71 +553,230 @@ export default function App() {
     }
   };
 
-  const handleSendAthTelegram = async (alerts: AthStockData[]) => {
+  const handleSaveAutoAthSettings = async (settings: {
+    enabled: boolean;
+    thresholdPct: number;
+    onlyWhenMatch: boolean;
+    telegramToken: string;
+    telegramChatId: string;
+  }) => {
+    if (!user) return;
+    const nextTelegram = {
+      token: settings.telegramToken.trim(),
+      chatId: settings.telegramChatId.trim(),
+    };
+    const nextAlertSettings = {
+      enabled: settings.enabled,
+      thresholdPct: settings.thresholdPct,
+      onlyWhenMatch: settings.onlyWhenMatch,
+      lastSentDate: autoLastSentDate || undefined,
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      await setDoc(
+        doc(db, 'users', user.uid),
+        {
+          telegram: nextTelegram,
+          athAlertSettings: nextAlertSettings,
+        },
+        { merge: true }
+      );
+      setTelegramConfig(nextTelegram);
+      setAutoTelegramEnabled(settings.enabled);
+      setAthThresholdPct(settings.thresholdPct);
+      setAutoOnlyWhenMatch(settings.onlyWhenMatch);
+
+      localStorage.setItem('ath_auto_tg_enabled', String(settings.enabled));
+      localStorage.setItem('ath_threshold_pct', String(settings.thresholdPct));
+      localStorage.setItem('ath_auto_tg_only_match', String(settings.onlyWhenMatch));
+
+      setAthTelegramStatus('✅ บันทึกการตั้งค่าแจ้งเตือน 11:30 น. สำเร็จ');
+      setTimeout(() => setAthTelegramStatus(null), 5000);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
+    }
+  };
+
+  const handleSendAthTelegram = async (_alerts: AthStockData[]) => {
     if (!user) return;
     setAthSendingTelegram(true);
     setAthTelegramStatus(null);
 
     try {
-      const userDoc = await getDoc(doc(db, 'users', user.uid));
-      const tg = userDoc.exists() ? userDoc.data()?.telegram : null;
+      let tg = telegramConfig;
+      if (!tg.token || !tg.chatId) {
+        const userDoc = await getDoc(doc(db, 'users', user.uid));
+        if (userDoc.exists() && userDoc.data()?.telegram) {
+          tg = userDoc.data().telegram;
+          setTelegramConfig({
+            token: String(tg.token || ''),
+            chatId: String(tg.chatId || ''),
+          });
+        }
+      }
 
       if (!tg?.token || !tg?.chatId) {
-        setAthTelegramStatus('กรุณาตั้งค่า Telegram Bot Token และ Chat ID ในแท็บ AI Agent Team (ไอคอนเฟือง) ก่อน');
+        setAthTelegramStatus('กรุณาตั้งค่า Telegram Bot Token และ Chat ID ในปุ่ม "Auto 11:30 น." หรือแท็บ AI Agent Team ก่อน');
         return;
       }
 
-      let cleanToken = String(tg.token).trim();
-      if (cleanToken.toLowerCase().startsWith('bot')) {
-        cleanToken = cleanToken.substring(3);
-      }
-      const cleanChatId = String(tg.chatId).trim();
-
-      const valid = athResults.filter(r => !r.error && r.athPrice > 0);
-      const listToSend =
-        alerts.length > 0
-          ? alerts
-          : [...valid].sort((a, b) => b.distancePct - a.distancePct).slice(0, 5);
-
-      const escapeHTML = (str: string) =>
-        str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m] || m));
-
-      const header =
-        alerts.length > 0
-          ? `🏆 <b>แจ้งเตือน Stock All-Time High (Google Finance)</b>\nพบ ${alerts.length} หุ้นที่ทำ ATH หรือใกล้ ATH (≤${athThresholdPct}%)`
-          : `📊 <b>สรุประยะห่างจาก All-Time High (Google Finance)</b>\nยังไม่มีหุ้นที่เข้าเกณฑ์ ≤${athThresholdPct}% (แสดง Top 5 ใกล้สุด)`;
-
-      const lines = listToSend.map(a => {
-        const badge = a.isNewAthToday || a.distancePct >= -0.5 ? '🏆 NEW ATH!' : `${a.distancePct}%`;
-        return `• <b>${escapeHTML(a.ticker)}</b> (${escapeHTML(a.symbolWithExchange)})\n  ราคา: $${a.currentPrice.toFixed(2)} | ATH: $${a.athPrice.toFixed(2)} (${badge})\n  <a href="${a.googleFinanceUrl}">เปิดดูบน Google Finance</a>`;
+      await sendAthTelegramDirect({
+        token: tg.token,
+        chatId: tg.chatId,
+        results: athResults,
+        thresholdPct: athThresholdPct,
+        onlyWhenMatch: false,
+        isScheduled: false,
       });
 
-      const message = `${header}\n\n${lines.join('\n\n')}`;
-
-      const res = await fetch(`https://api.telegram.org/bot${cleanToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: cleanChatId,
-          text: message,
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-        }),
-      });
-
-      const result = await res.json();
-      if (res.ok && result.ok) {
-        setAthTelegramStatus('✅ ส่งแจ้งเตือน ATH ไปที่ Telegram สำเร็จ!');
-        setTimeout(() => setAthTelegramStatus(null), 5000);
-      } else {
-        throw new Error(result.description || 'Telegram rejected message');
-      }
+      setAthTelegramStatus('✅ ส่งแจ้งเตือน ATH ไปที่ Telegram สำเร็จ!');
+      setTimeout(() => setAthTelegramStatus(null), 5000);
     } catch (err) {
       setAthTelegramStatus(`❌ ส่ง Telegram ไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setAthSendingTelegram(false);
     }
   };
+
+  const handleTestAutoTelegram = async (overrides?: {
+    token: string;
+    chatId: string;
+    thresholdPct: number;
+    onlyWhenMatch: boolean;
+  }) => {
+    if (!user) return;
+    setAthSendingTelegram(true);
+    setAthTelegramStatus(null);
+
+    try {
+      const token = (overrides?.token ?? telegramConfig.token).trim();
+      const chatId = (overrides?.chatId ?? telegramConfig.chatId).trim();
+      const effectiveThreshold = overrides?.thresholdPct ?? athThresholdPct;
+      const effectiveOnlyWhenMatch = overrides?.onlyWhenMatch ?? autoOnlyWhenMatch;
+
+      if (!token || !chatId) {
+        setAthTelegramStatus('กรุณากรอก Telegram Bot Token และ Chat ID ก่อนทดสอบส่ง');
+        return;
+      }
+
+      const resultsToUse =
+        athResults.length > 0
+          ? athResults
+          : await checkAllTimeHigh(targetAthTickers, false);
+
+      if (resultsToUse.length === 0) {
+        setAthTelegramStatus('⚠️ ยังไม่มีข้อมูลหุ้นสำหรับตรวจสอบ ATH');
+        return;
+      }
+
+      const outcome = await sendAthTelegramDirect({
+        token,
+        chatId,
+        results: resultsToUse,
+        thresholdPct: effectiveThreshold,
+        onlyWhenMatch: effectiveOnlyWhenMatch,
+        isScheduled: true,
+      });
+
+      if (outcome.skipped) {
+        setAthTelegramStatus(
+          `ℹ️ ทดสอบแล้ว: วันนี้ยังไม่มีหุ้นใกล้ ATH (≤${effectiveThreshold}%) จึงไม่ส่งเข้า Telegram ตามตัวเลือกที่ตั้งไว้`
+        );
+      } else {
+        setAthTelegramStatus('✅ ทดสอบส่งแจ้งเตือน 11:30 น. ไปที่ Telegram สำเร็จ!');
+      }
+      setTimeout(() => setAthTelegramStatus(null), 6000);
+    } catch (err) {
+      setAthTelegramStatus(`❌ ทดสอบส่งไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAthSendingTelegram(false);
+    }
+  };
+
+  // Daily 11:30 Asia/Bangkok Auto-Scheduler (runs once per Bangkok day with zero Firestore reads while idle)
+  useEffect(() => {
+    if (
+      !user ||
+      !autoTelegramEnabled ||
+      !telegramConfig.token.trim() ||
+      !telegramConfig.chatId.trim() ||
+      targetAthTickers.length === 0
+    ) {
+      return;
+    }
+
+    const checkAndRunDaily1130 = async () => {
+      const { dateStr, hhmm } = getBangkokNow();
+      if (hhmm < '11:30') return;
+      if (
+        autoLastSentDate === dateStr ||
+        localStorage.getItem('ath_auto_tg_last_date') === dateStr ||
+        autoTriggerLockRef.current === dateStr
+      ) {
+        return;
+      }
+
+      autoTriggerLockRef.current = dateStr;
+      try {
+        const freshResults = await checkAllTimeHigh(targetAthTickers, true);
+        if (!freshResults || freshResults.length === 0) {
+          autoTriggerLockRef.current = null;
+          return;
+        }
+
+        const outcome = await sendAthTelegramDirect({
+          token: telegramConfig.token,
+          chatId: telegramConfig.chatId,
+          results: freshResults,
+          thresholdPct: athThresholdPct,
+          onlyWhenMatch: autoOnlyWhenMatch,
+          isScheduled: true,
+        });
+
+        localStorage.setItem('ath_auto_tg_last_date', dateStr);
+        setAutoLastSentDate(dateStr);
+
+        await setDoc(
+          doc(db, 'users', user.uid),
+          {
+            athAlertSettings: {
+              enabled: autoTelegramEnabled,
+              thresholdPct: athThresholdPct,
+              onlyWhenMatch: autoOnlyWhenMatch,
+              lastSentDate: dateStr,
+              updatedAt: new Date().toISOString(),
+            },
+          },
+          { merge: true }
+        );
+
+        if (outcome.sent) {
+          setAthTelegramStatus(
+            `✅ ส่งแจ้งเตือน ATH อัตโนมัติรอบ 11:30 น. สำเร็จ (${outcome.matchCount} ตัวเข้าเกณฑ์)`
+          );
+          setTimeout(() => setAthTelegramStatus(null), 7000);
+        }
+      } catch (err) {
+        autoTriggerLockRef.current = null;
+        console.error('Auto 11:30 TH ATH Telegram error:', err);
+      }
+    };
+
+    checkAndRunDaily1130();
+    const timer = setInterval(checkAndRunDaily1130, 30 * 1000);
+    return () => clearInterval(timer);
+  }, [
+    user,
+    autoTelegramEnabled,
+    autoOnlyWhenMatch,
+    autoLastSentDate,
+    telegramConfig.token,
+    telegramConfig.chatId,
+    athThresholdPct,
+    targetAthTickers,
+    checkAllTimeHigh,
+  ]);
 
   const filteredPortfolio = useMemo(() => {
     return portfolio.filter(item => {
@@ -1012,6 +1241,14 @@ export default function App() {
             browserAlertsEnabled={browserAlertsEnabled}
             onToggleBrowserAlerts={handleToggleBrowserAlerts}
             heldTickersSet={heldTickersSet}
+            autoTelegramEnabled={autoTelegramEnabled}
+            autoOnlyWhenMatch={autoOnlyWhenMatch}
+            autoLastSentDate={autoLastSentDate}
+            telegramToken={telegramConfig.token}
+            telegramChatId={telegramConfig.chatId}
+            targetTickers={targetAthTickers}
+            onSaveAutoSettings={handleSaveAutoAthSettings}
+            onTestAutoTelegram={handleTestAutoTelegram}
           />
 
 

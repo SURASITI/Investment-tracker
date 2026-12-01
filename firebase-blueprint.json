@@ -17,12 +17,31 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "date", "type", "amount", "currency"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User notification and Telegram settings.",
+      "type": "object",
+      "properties": {
+        "telegram": {
+          "type": "object",
+          "description": "Telegram bot token and chat ID."
+        },
+        "athAlertSettings": {
+          "type": "object",
+          "description": "Daily 11:30 AM Thailand time ATH Telegram alert settings."
+        }
+      }
     }
   },
   "firestore": {
     "/transactions/{transactionId}": {
       "schema": "Transaction",
       "description": "Collection of investment transactions."
+    },
+    "/users/{userId}": {
+      "schema": "UserSettings",
+      "description": "Per-user settings including Telegram and ATH alert schedule."
     }
   }
 }

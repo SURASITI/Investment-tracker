@@ -1,11 +1,17 @@
 import { GoogleGenAI } from "@google/genai";
 import { fetchManyGoogleFinanceATH } from "./server/googleFinance";
+import { sendAthTelegramDirect } from "./src/lib/athAlertFormatter";
 
 interface WorkerEnv {
   ASSETS?: {
     fetch: (request: Request) => Promise<Response>;
   };
   GEMINI_API_KEY?: string;
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_CHAT_ID?: string;
+  ATH_TICKERS?: string;
+  ATH_THRESHOLD_PCT?: string;
+  ATH_ALWAYS_NOTIFY?: string;
 }
 
 const CORS_HEADERS: Record<string, string> = {
@@ -188,5 +194,45 @@ Only return the JSON.`;
     }
 
     return new Response("Not found", { status: 404 });
+  },
+
+  async scheduled(
+    _event: unknown,
+    env: WorkerEnv,
+    ctx?: { waitUntil: (promise: Promise<unknown>) => void }
+  ): Promise<void> {
+    const task = (async () => {
+      if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID || !env.ATH_TICKERS) {
+        console.log("Skipping 11:30 TH ATH cron: missing TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, or ATH_TICKERS");
+        return;
+      }
+
+      const tickers = env.ATH_TICKERS.split(",")
+        .map((t) => t.trim().toUpperCase())
+        .filter(Boolean);
+
+      if (tickers.length === 0) return;
+
+      const thresholdPct = Number(env.ATH_THRESHOLD_PCT || "5") || 5;
+      const onlyWhenMatch = env.ATH_ALWAYS_NOTIFY !== "true";
+
+      const results = await fetchManyGoogleFinanceATH(tickers, true);
+      const outcome = await sendAthTelegramDirect({
+        token: env.TELEGRAM_BOT_TOKEN,
+        chatId: env.TELEGRAM_CHAT_ID,
+        results,
+        thresholdPct,
+        onlyWhenMatch,
+        isScheduled: true,
+      });
+
+      console.log("11:30 TH ATH Cron Result:", outcome);
+    })();
+
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(task);
+    } else {
+      await task;
+    }
   },
 };

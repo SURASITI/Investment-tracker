@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 import cron from "node-cron";
 import "dotenv/config";
 import { fetchManyGoogleFinanceATH } from "./server/googleFinance.ts";
+import { sendAthTelegramDirect } from "./src/lib/athAlertFormatter.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -266,12 +267,41 @@ async function startServer() {
     });
   }
 
-  // Setup cron – run at 08:00 every day
-  // Note: This only works if the server is active.
-  cron.schedule("0 8 * * *", () => {
-    console.log("Running Daily Stock Agent Task...");
-    // Ideally this would fetch tickers from Firestore for all users and process them.
-  });
+  // Setup cron – run at 11:30 Asia/Bangkok every day for near-ATH Telegram alert
+  cron.schedule(
+    "30 11 * * *",
+    async () => {
+      try {
+        const token = process.env.TELEGRAM_BOT_TOKEN;
+        const chatId = process.env.TELEGRAM_CHAT_ID;
+        const rawTickers = process.env.ATH_TICKERS;
+        if (!token || !chatId || !rawTickers) return;
+
+        const tickers = rawTickers
+          .split(",")
+          .map((t) => t.trim().toUpperCase())
+          .filter(Boolean);
+        if (tickers.length === 0) return;
+
+        const thresholdPct = Number(process.env.ATH_THRESHOLD_PCT || "5") || 5;
+        const onlyWhenMatch = process.env.ATH_ALWAYS_NOTIFY !== "true";
+
+        const results = await fetchManyGoogleFinanceATH(tickers, true);
+        const outcome = await sendAthTelegramDirect({
+          token,
+          chatId,
+          results,
+          thresholdPct,
+          onlyWhenMatch,
+          isScheduled: true,
+        });
+        console.log("Daily 11:30 TH ATH Telegram Cron:", outcome);
+      } catch (err) {
+        console.error("Daily 11:30 TH ATH Cron Error:", err);
+      }
+    },
+    { timezone: "Asia/Bangkok" }
+  );
 
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
