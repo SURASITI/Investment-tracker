@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { 
   collection, 
   getDocs, 
+  getDoc,
   query, 
   where, 
   orderBy, 
@@ -17,7 +18,9 @@ import {
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { db, auth, signIn, logOut } from './firebase';
 import { AgentView } from './components/AgentView';
-import { Transaction, TransactionType, Currency, PortfolioItem } from './types';
+import { TickerLogo } from './components/TickerLogo';
+import { AthAlertsPanel } from './components/AthAlertsPanel';
+import { Transaction, TransactionType, Currency, PortfolioItem, AthStockData } from './types';
 import { cn } from './lib/utils';
 import { 
   Plus, 
@@ -37,119 +40,14 @@ import {
   X,
   FileJson,
   Download,
-  Bot
+  Bot,
+  Trophy,
+  ExternalLink
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format } from 'date-fns';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { INITIAL_DATA } from './constants/initialData';
-
-const TICKER_DOMAINS: Record<string, string> = {
-  AAPL: 'apple.com',
-  MSFT: 'microsoft.com',
-  GOOGL: 'google.com',
-  AMZN: 'amazon.com',
-  NVDA: 'nvidia.com',
-  META: 'meta.com',
-  TSLA: 'tesla.com',
-  AMD: 'amd.com',
-  PLTR: 'palantir.com',
-  SOFI: 'sofi.com',
-  ORCL: 'oracle.com',
-  RKLB: 'rocketlabusa.com',
-  O: 'realtyincome.com',
-  VOO: 'vanguard.com',
-  JEPQ: 'jpmorgan.com',
-  TQQQ: 'proshares.com',
-  INTC: 'intel.com',
-  MELI: 'mercadolibre.com',
-  BLK: 'blackrock.com',
-  HOOD: 'robinhood.com',
-  ASTS: 'ast-science.com',
-  FLNC: 'fluenceenergy.com',
-  PATH: 'uipath.com',
-  UNH: 'unitedhealthgroup.com',
-  BBAI: 'bigbear.ai',
-  JMIA: 'jumia.com',
-  OSCR: 'hioscar.com',
-  VRT: 'vertiv.com',
-  MRK: 'merck.com',
-  LRCX: 'lamresearch.com',
-  HIMS: 'forhims.com',
-  ELV: 'elevancehealth.com',
-  NNE: 'nano-nuclear.com',
-  NOK: 'nokia.com',
-  VST: 'vistraenergy.com',
-  PL: 'planet.com',
-  BMNR: 'biomarin.com',
-  STRL: 'sterlingconstructionco.com',
-  CLPT: 'clearpointneuro.com',
-  APLD: 'applieddigital.com',
-  AXON: 'axon.com',
-  OSS: 'onestopsystems.com',
-  TE: 'te.com',
-  SIDU: 'sidusspace.com',
-  TEM: 'tempus.com',
-  TGLS: 'tecoglass.com',
-  RDW: 'redwirespace.com',
-  LEU: 'centrusenergy.com',
-  EOSE: 'eose.com',
-  ONDS: 'ondas.com',
-  GEV: 'gevernova.com',
-  RBRK: 'rubrik.com',
-  CTM: 'castellanomining.com',
-  RCAT: 'redcatdevices.com',
-  TMDX: 'transmedics.com',
-  NVTS: 'navitassemi.com',
-};
-
-const TickerLogo = ({ ticker, className }: { ticker: string, className?: string }) => {
-  const [sourceIndex, setSourceIndex] = useState(0);
-  const domain = TICKER_DOMAINS[ticker?.toUpperCase()];
-  
-  useEffect(() => {
-    setSourceIndex(0);
-  }, [ticker]);
-
-  if (!ticker || ticker === '—') return null;
-
-  const t = ticker.toUpperCase();
-  const sources = [
-    domain ? `https://logo.clearbit.com/${domain}` : null,
-    domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=128` : null,
-    `https://financialmodelingprep.com/image-stock/${t}.png`,
-    `https://financialmodelingprep.com/image-stock/${t}.jpg`,
-    `https://assets.parqet.com/logos/symbol/${t}?format=png`
-  ].filter(Boolean) as string[];
-
-  const colors = [
-    'bg-blue-500', 'bg-rose-500', 'bg-emerald-500', 'bg-amber-500', 
-    'bg-purple-500', 'bg-pink-500', 'bg-indigo-500', 'bg-cyan-500',
-    'bg-teal-500', 'bg-fuchsia-500', 'bg-violet-500', 'bg-orange-500'
-  ];
-  let hash = 0;
-  for (let i = 0; i < ticker.length; i++) {
-    hash = ticker.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  const color = colors[Math.abs(hash) % colors.length];
-
-  if (sourceIndex < sources.length) {
-    return (
-      <img 
-        src={sources[sourceIndex]} 
-        alt={ticker}
-        onError={() => setSourceIndex(prev => prev + 1)}
-        className={cn("rounded-full object-contain bg-white shrink-0 p-0.5", className)}
-      />
-    );
-  }
-
-  return (
-    <div className={cn(`flex items-center justify-center rounded-full text-white font-bold tracking-tighter shrink-0 ${color}`, className)}>
-      {ticker.slice(0, 2).toUpperCase()}
-    </div>
-  );
-};
 
 enum OperationType {
   CREATE = 'create',
@@ -218,6 +116,33 @@ export default function App() {
   const [yearFilter, setYearFilter] = useState<string>('All');
   const [thbRate, setThbRate] = useState(33.5);
   const [showThbConverted, setShowThbConverted] = useState(false);
+
+  // All-Time High (Google Finance) Alerts State
+  const [athResults, setAthResults] = useState<AthStockData[]>([]);
+  const [athLoading, setAthLoading] = useState(false);
+  const [athError, setAthError] = useState<string | null>(null);
+  const [athLastCheckedAt, setAthLastCheckedAt] = useState<string | null>(null);
+  const [athThresholdPct, setAthThresholdPct] = useState<number>(() => {
+    const saved = localStorage.getItem('ath_threshold_pct');
+    return saved ? Number(saved) : 5;
+  });
+  const [athIncludeSold, setAthIncludeSold] = useState<boolean>(() => {
+    return localStorage.getItem('ath_include_sold') === 'true';
+  });
+  const [athWatchlist, setAthWatchlist] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem('ath_watchlist');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('ath_browser_alerts') === 'true';
+  });
+  const [athTelegramStatus, setAthTelegramStatus] = useState<string | null>(null);
+  const [athSendingTelegram, setAthSendingTelegram] = useState(false);
+  const [portfolioAthOnly, setPortfolioAthOnly] = useState(false);
 
   // Auth Listener
   useEffect(() => {
@@ -338,11 +263,266 @@ export default function App() {
     return results.filter(r => r.totalCostUSD > 0 || r.totalSellUSD > 0 || r.divNet !== 0);
   }, [transactions, thbRate]);
 
-  const filteredPortfolio = useMemo(() => {
-    return portfolio.filter(item => 
-      item.ticker.toLowerCase().includes(searchQuery.toLowerCase())
+  const heldTickersSet = useMemo(() => {
+    return new Set(
+      portfolio.filter(p => p.sharesHeld > 0.0001).map(p => p.ticker)
     );
-  }, [portfolio, searchQuery]);
+  }, [portfolio]);
+
+  const targetAthTickers = useMemo(() => {
+    const base = athIncludeSold
+      ? portfolio.map(p => p.ticker)
+      : portfolio.filter(p => p.sharesHeld > 0.0001).map(p => p.ticker);
+    return Array.from(new Set([...base, ...athWatchlist])).sort();
+  }, [portfolio, athIncludeSold, athWatchlist]);
+
+  const athMap = useMemo(() => {
+    const map = new Map<string, AthStockData>();
+    athResults.forEach(item => {
+      map.set(item.ticker, item);
+    });
+    return map;
+  }, [athResults]);
+
+  const checkAllTimeHigh = useCallback(async (tickersToCheck: string[], forceRefresh = false) => {
+    if (tickersToCheck.length === 0) {
+      setAthResults([]);
+      return;
+    }
+
+    const cacheKey = 'ath_google_finance_cache_v1';
+    const cacheMaxAgeMs = 15 * 60 * 1000; // 15 mins
+
+    if (!forceRefresh) {
+      try {
+        const raw = localStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const age = Date.now() - new Date(parsed.checkedAt).getTime();
+          const cachedSet = new Set((parsed.results || []).map((r: AthStockData) => r.ticker));
+          const coversAll = tickersToCheck.every(t => cachedSet.has(t));
+          if (age < cacheMaxAgeMs && coversAll) {
+            const filtered = (parsed.results as AthStockData[]).filter(r =>
+              tickersToCheck.includes(r.ticker)
+            );
+            setAthResults(filtered);
+            setAthLastCheckedAt(parsed.checkedAt);
+            return;
+          }
+        }
+      } catch {
+        // Ignore cache parse error
+      }
+    }
+
+    setAthLoading(true);
+    setAthError(null);
+
+    try {
+      const response = await fetch('/api/finance/ath', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tickers: tickersToCheck, forceRefresh }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to check Google Finance ATH');
+      }
+
+      const results: AthStockData[] = Array.isArray(data.results) ? data.results : [];
+      setAthResults(results);
+      setAthLastCheckedAt(data.checkedAt);
+
+      try {
+        localStorage.setItem(
+          cacheKey,
+          JSON.stringify({ checkedAt: data.checkedAt, results })
+        );
+      } catch {
+        // Ignore storage errors
+      }
+
+      // Trigger browser notification once per day per stock hitting ATH or within threshold
+      if (
+        browserAlertsEnabled &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        const todayKey = `ath_notified_${new Date().toDateString()}`;
+        let notified: string[] = [];
+        try {
+          notified = JSON.parse(localStorage.getItem(todayKey) || '[]');
+        } catch {
+          notified = [];
+        }
+
+        const hits = results.filter(
+          r =>
+            !r.error &&
+            r.athPrice > 0 &&
+            (r.isNewAthToday || r.distancePct >= -Math.abs(athThresholdPct)) &&
+            !notified.includes(r.ticker)
+        );
+
+        if (hits.length > 0) {
+          const summary = hits
+            .slice(0, 4)
+            .map(h => `${h.ticker} $${h.currentPrice.toFixed(2)} (${h.isNewAthToday || h.distancePct >= -0.5 ? 'NEW ATH!' : `${h.distancePct}%`})`)
+            .join(', ');
+          new Notification('🏆 แจ้งเตือน Stock All-Time High (Google Finance)', {
+            body: hits.length > 4 ? `${summary} และอีก ${hits.length - 4} ตัว` : summary,
+          });
+          localStorage.setItem(
+            todayKey,
+            JSON.stringify([...notified, ...hits.map(h => h.ticker)])
+          );
+        }
+      }
+    } catch (err) {
+      setAthError(err instanceof Error ? err.message : 'ไม่สามารถดึงข้อมูลจาก Google Finance ได้');
+    } finally {
+      setAthLoading(false);
+    }
+  }, [browserAlertsEnabled, athThresholdPct]);
+
+  // Initial / on-change ATH check (uses 15-min cache, no continuous polling)
+  useEffect(() => {
+    if (!user || targetAthTickers.length === 0) return;
+    checkAllTimeHigh(targetAthTickers, false);
+  }, [user, targetAthTickers, checkAllTimeHigh]);
+
+  const handleThresholdChange = (val: number) => {
+    setAthThresholdPct(val);
+    localStorage.setItem('ath_threshold_pct', String(val));
+  };
+
+  const handleToggleIncludeSold = () => {
+    setAthIncludeSold(prev => {
+      const next = !prev;
+      localStorage.setItem('ath_include_sold', String(next));
+      return next;
+    });
+  };
+
+  const handleAddWatchlistTicker = (ticker: string) => {
+    setAthWatchlist(prev => {
+      if (prev.includes(ticker)) return prev;
+      const next = [...prev, ticker];
+      localStorage.setItem('ath_watchlist', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const handleRemoveWatchlistTicker = (ticker: string) => {
+    setAthWatchlist(prev => {
+      const next = prev.filter(t => t !== ticker);
+      localStorage.setItem('ath_watchlist', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const handleToggleBrowserAlerts = async () => {
+    if (!('Notification' in window)) {
+      setAthError('เบราว์เซอร์นี้ไม่รองรับการแจ้งเตือน');
+      return;
+    }
+
+    if (!browserAlertsEnabled) {
+      const perm =
+        Notification.permission === 'granted'
+          ? 'granted'
+          : await Notification.requestPermission();
+      if (perm === 'granted') {
+        setBrowserAlertsEnabled(true);
+        localStorage.setItem('ath_browser_alerts', 'true');
+        setAthError(null);
+      } else {
+        setAthError('กรุณาอนุญาตการแจ้งเตือนในเบราว์เซอร์ก่อนเปิดใช้งาน');
+      }
+    } else {
+      setBrowserAlertsEnabled(false);
+      localStorage.setItem('ath_browser_alerts', 'false');
+    }
+  };
+
+  const handleSendAthTelegram = async (alerts: AthStockData[]) => {
+    if (!user) return;
+    setAthSendingTelegram(true);
+    setAthTelegramStatus(null);
+
+    try {
+      const userDoc = await getDoc(doc(db, 'users', user.uid));
+      const tg = userDoc.exists() ? userDoc.data()?.telegram : null;
+
+      if (!tg?.token || !tg?.chatId) {
+        setAthTelegramStatus('กรุณาตั้งค่า Telegram Bot Token และ Chat ID ในแท็บ AI Agent Team (ไอคอนเฟือง) ก่อน');
+        return;
+      }
+
+      let cleanToken = String(tg.token).trim();
+      if (cleanToken.toLowerCase().startsWith('bot')) {
+        cleanToken = cleanToken.substring(3);
+      }
+      const cleanChatId = String(tg.chatId).trim();
+
+      const valid = athResults.filter(r => !r.error && r.athPrice > 0);
+      const listToSend =
+        alerts.length > 0
+          ? alerts
+          : [...valid].sort((a, b) => b.distancePct - a.distancePct).slice(0, 5);
+
+      const escapeHTML = (str: string) =>
+        str.replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m] || m));
+
+      const header =
+        alerts.length > 0
+          ? `🏆 <b>แจ้งเตือน Stock All-Time High (Google Finance)</b>\nพบ ${alerts.length} หุ้นที่ทำ ATH หรือใกล้ ATH (≤${athThresholdPct}%)`
+          : `📊 <b>สรุประยะห่างจาก All-Time High (Google Finance)</b>\nยังไม่มีหุ้นที่เข้าเกณฑ์ ≤${athThresholdPct}% (แสดง Top 5 ใกล้สุด)`;
+
+      const lines = listToSend.map(a => {
+        const badge = a.isNewAthToday || a.distancePct >= -0.5 ? '🏆 NEW ATH!' : `${a.distancePct}%`;
+        return `• <b>${escapeHTML(a.ticker)}</b> (${escapeHTML(a.symbolWithExchange)})\n  ราคา: $${a.currentPrice.toFixed(2)} | ATH: $${a.athPrice.toFixed(2)} (${badge})\n  <a href="${a.googleFinanceUrl}">เปิดดูบน Google Finance</a>`;
+      });
+
+      const message = `${header}\n\n${lines.join('\n\n')}`;
+
+      const res = await fetch(`https://api.telegram.org/bot${cleanToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: cleanChatId,
+          text: message,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+      });
+
+      const result = await res.json();
+      if (res.ok && result.ok) {
+        setAthTelegramStatus('✅ ส่งแจ้งเตือน ATH ไปที่ Telegram สำเร็จ!');
+        setTimeout(() => setAthTelegramStatus(null), 5000);
+      } else {
+        throw new Error(result.description || 'Telegram rejected message');
+      }
+    } catch (err) {
+      setAthTelegramStatus(`❌ ส่ง Telegram ไม่สำเร็จ: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setAthSendingTelegram(false);
+    }
+  };
+
+  const filteredPortfolio = useMemo(() => {
+    return portfolio.filter(item => {
+      const matchesSearch = item.ticker.toLowerCase().includes(searchQuery.toLowerCase());
+      if (!matchesSearch) return false;
+      if (portfolioAthOnly) {
+        const ath = athMap.get(item.ticker);
+        return Boolean(ath && !ath.error && (ath.isNewAthToday || ath.distancePct >= -Math.abs(athThresholdPct)));
+      }
+      return true;
+    });
+  }, [portfolio, searchQuery, portfolioAthOnly, athMap, athThresholdPct]);
 
   const filteredTransactions = useMemo(() => {
     return transactions.filter(t => {
@@ -717,8 +897,8 @@ export default function App() {
                 </span>
               </div>
               <div className="hidden md:flex items-center gap-2 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-full">
-                <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
-                <span className="text-xs font-medium text-slate-400">Live Sync</span>
+                <div className="w-2 h-2 bg-emerald-500 rounded-full" />
+                <span className="text-xs font-medium text-slate-400">On-Demand Sync</span>
               </div>
                 <div className="flex items-center gap-2">
                   <button 
@@ -774,6 +954,28 @@ export default function App() {
               positive={stats.totalDiv >= 0}
             />
           </div>
+
+          {/* All-Time High (Google Finance) Alerts Banner */}
+          <AthAlertsPanel
+            athResults={athResults}
+            loading={athLoading}
+            error={athError}
+            lastCheckedAt={athLastCheckedAt}
+            thresholdPct={athThresholdPct}
+            onThresholdChange={handleThresholdChange}
+            includeSold={athIncludeSold}
+            onToggleIncludeSold={handleToggleIncludeSold}
+            watchlist={athWatchlist}
+            onAddWatchlistTicker={handleAddWatchlistTicker}
+            onRemoveWatchlistTicker={handleRemoveWatchlistTicker}
+            onRefresh={() => checkAllTimeHigh(targetAthTickers, true)}
+            onSendTelegram={handleSendAthTelegram}
+            telegramStatus={athTelegramStatus}
+            sendingTelegram={athSendingTelegram}
+            browserAlertsEnabled={browserAlertsEnabled}
+            onToggleBrowserAlerts={handleToggleBrowserAlerts}
+            heldTickersSet={heldTickersSet}
+          />
 
 
           {/* Controls */}
@@ -1073,10 +1275,56 @@ export default function App() {
                 exit={{ opacity: 0, x: -20 }}
                 className="space-y-4"
               >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setPortfolioAthOnly(false)}
+                      className={cn(
+                        "px-3.5 py-2 rounded-xl text-xs font-bold border transition-all",
+                        !portfolioAthOnly
+                          ? "bg-slate-800 border-slate-700 text-white"
+                          : "bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300"
+                      )}
+                    >
+                      หุ้นทั้งหมด ({portfolio.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPortfolioAthOnly(true)}
+                      className={cn(
+                        "px-3.5 py-2 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5",
+                        portfolioAthOnly
+                          ? "bg-amber-500 border-amber-500 text-slate-950"
+                          : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
+                      )}
+                    >
+                      <Trophy className="w-3.5 h-3.5" />
+                      ทำ ATH / ใกล้ ATH (≤{athThresholdPct}%)
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filteredPortfolio.map((item) => (
-                    <div key={item.ticker} className="bg-slate-900 border border-slate-800 rounded-3xl p-6 hover:border-emerald-500/30 transition-all group">
-                      <div className="flex justify-between items-start mb-6">
+                  {filteredPortfolio.map((item) => {
+                    const ath = athMap.get(item.ticker);
+                    const hasValidAth = Boolean(ath && !ath.error && ath.athPrice > 0);
+                    const isAtAth = Boolean(hasValidAth && (ath!.isNewAthToday || ath!.distancePct >= -0.5));
+                    const isNearAth = Boolean(hasValidAth && !isAtAth && ath!.distancePct >= -Math.abs(athThresholdPct));
+
+                    return (
+                    <div
+                      key={item.ticker}
+                      className={cn(
+                        "bg-slate-900 border rounded-3xl p-6 transition-all group",
+                        isAtAth
+                          ? "border-amber-500/40 shadow-lg shadow-amber-500/5"
+                          : isNearAth
+                          ? "border-emerald-500/40"
+                          : "border-slate-800 hover:border-emerald-500/30"
+                      )}
+                    >
+                      <div className="flex justify-between items-start mb-5 gap-2">
                         <div className="flex items-center gap-3">
                           <TickerLogo ticker={item.ticker} className="w-10 h-10 text-sm shadow-md shadow-black/20" />
                           <div>
@@ -1084,7 +1332,55 @@ export default function App() {
                             <p className="text-xs text-slate-500 font-medium uppercase tracking-wider">Holding: {item.sharesHeld.toLocaleString(undefined, { maximumFractionDigits: 4 })} shares</p>
                           </div>
                         </div>
+                        {hasValidAth && (
+                          <a
+                            href={ath!.googleFinanceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={cn(
+                              "px-2.5 py-1 rounded-xl text-[10px] font-bold flex items-center gap-1 shrink-0 transition-opacity hover:opacity-80",
+                              isAtAth
+                                ? "bg-amber-500 text-slate-950"
+                                : isNearAth
+                                ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
+                                : "bg-slate-800 text-slate-400"
+                            )}
+                            title="เปิดดูบน Google Finance"
+                          >
+                            {isAtAth ? '🏆 ATH!' : `${ath!.distancePct}% ATH`}
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
                       </div>
+
+                      {hasValidAth && (
+                        <div className="mb-4 p-3 rounded-2xl bg-slate-950/70 border border-slate-800/80 space-y-2">
+                          <div className="flex justify-between items-center text-xs">
+                            <span className="text-slate-500">ราคาล่าสุด (Google Finance)</span>
+                            <span className="font-mono font-bold text-white">
+                              ${ath!.currentPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              <span className={cn("ml-1.5 text-[10px]", ath!.dayChangePercent >= 0 ? "text-emerald-400" : "text-rose-400")}>
+                                {ath!.dayChangePercent >= 0 ? '+' : ''}{ath!.dayChangePercent.toFixed(2)}%
+                              </span>
+                            </span>
+                          </div>
+                          <div className="flex justify-between items-center text-xs">
+                            <span className="text-slate-500">All-Time High ({ath!.athDate})</span>
+                            <span className="font-mono font-bold text-amber-400">
+                              ${ath!.athPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className={cn(
+                                "h-full rounded-full",
+                                isAtAth ? "bg-amber-400" : isNearAth ? "bg-emerald-400" : "bg-slate-600"
+                              )}
+                              style={{ width: `${Math.min(100, Math.max(0, (ath!.currentPrice / ath!.athPrice) * 100))}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
                       
                       <div className="space-y-4">
                         <div className="flex justify-between text-sm">
@@ -1114,10 +1410,13 @@ export default function App() {
                         </div>
                       </div>
                     </div>
-                  ))}
-                  {portfolio.length === 0 && (
+                    );
+                  })}
+                  {filteredPortfolio.length === 0 && (
                     <div className="col-span-full py-20 text-center bg-slate-900/30 border border-slate-800 rounded-3xl">
-                      <p className="text-slate-500">No portfolio data available</p>
+                      <p className="text-slate-500">
+                        {portfolioAthOnly ? 'ยังไม่มีหุ้นที่ทำ ATH หรือใกล้ ATH ตามเงื่อนไข' : 'No portfolio data available'}
+                      </p>
                     </div>
                   )}
                 </div>

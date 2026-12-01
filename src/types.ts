@@ -27,3 +27,23 @@ export interface PortfolioItem {
   realizedPL: number;
   divNet: number;
 }
+
+export interface AthStockData {
+  ticker: string;
+  symbolWithExchange: string;
+  name: string;
+  currency: string;
+  currentPrice: number;
+  dayChange: number;
+  dayChangePercent: number;
+  todayHigh: number | null;
+  athPrice: number;
+  athDate: string;
+  distancePct: number;
+  status: 'AT_ATH' | 'NEAR_ATH' | 'BELOW_ATH';
+  isNewAthToday: boolean;
+  googleFinanceUrl: string;
+  checkedAt: string;
+  error?: string;
+}
+

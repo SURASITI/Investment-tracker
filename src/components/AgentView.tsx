@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { PortfolioItem } from '../types';
+import { PortfolioItem, AthStockData } from '../types';
 import { cn } from '../lib/utils';
 import { 
   Bot, 
@@ -13,7 +13,9 @@ import {
   CheckCircle2,
   Settings,
   X,
-  RefreshCw
+  RefreshCw,
+  Trophy,
+  ExternalLink
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
@@ -24,6 +26,7 @@ interface AgentReport {
   topPerformers: { ticker: string; change: string; reason: string }[];
   bottomPerformers: { ticker: string; change: string; reason: string }[];
   riskAssessment: { ticker: string; riskLevel: 'High' | 'Medium' | 'Low'; reason: string }[];
+  athAlerts?: AthStockData[];
   timestamp: string;
 }
 
@@ -77,12 +80,16 @@ export const AgentView = ({ portfolio }: { portfolio: PortfolioItem[] }) => {
     }
 
     const fetchConfig = async () => {
-      if (auth.currentUser) {
-        const docRef = doc(db, 'users', auth.currentUser.uid);
-        const docSnap = await getDoc(docRef);
-        if (docSnap.exists() && docSnap.data().telegram) {
-          setTelegramConfig(docSnap.data().telegram);
+      try {
+        if (auth.currentUser) {
+          const docRef = doc(db, 'users', auth.currentUser.uid);
+          const docSnap = await getDoc(docRef);
+          if (docSnap.exists() && docSnap.data().telegram) {
+            setTelegramConfig(docSnap.data().telegram);
+          }
         }
+      } catch (e) {
+        console.error('Failed to load Telegram config:', e);
       }
     };
     fetchConfig();
@@ -136,6 +143,7 @@ export const AgentView = ({ portfolio }: { portfolio: PortfolioItem[] }) => {
         topPerformers: Array.isArray(data.topPerformers) ? data.topPerformers : [],
         bottomPerformers: Array.isArray(data.bottomPerformers) ? data.bottomPerformers : [],
         riskAssessment: Array.isArray(data.riskAssessment) ? data.riskAssessment : [],
+        athAlerts: Array.isArray(data.athAlerts) ? data.athAlerts : [],
         timestamp: new Date().toLocaleString() 
       };
 
@@ -175,12 +183,29 @@ export const AgentView = ({ portfolio }: { portfolio: PortfolioItem[] }) => {
         "'": '&#39;'
       }[m as keyof typeof m] || m));
       
+      const athHighlights = (report.athAlerts || [])
+        .filter((a) => !a.error && a.distancePct >= -5)
+        .sort((a, b) => b.distancePct - a.distancePct);
+
+      const athText = athHighlights.length > 0
+        ? `\n\n🏆 <b>แจ้งเตือน All-Time High (Google Finance):</b>\n` +
+          athHighlights
+            .map(
+              (a) =>
+                `• <b>${escapeHTML(a.ticker)}</b>: $${a.currentPrice.toFixed(2)} (ATH $${a.athPrice.toFixed(2)} · ${
+                  a.isNewAthToday || a.distancePct >= -0.5 ? 'NEW ATH!' : `${a.distancePct}%`
+                })`
+            )
+            .join('\n')
+        : '';
+
       const text = `🚀 <b>รายงานรายวันจาก AI หุ้น</b>\n` +
         `📅 ${escapeHTML(report.timestamp)}\n\n` +
         `📰 <b>สรุปข่าวล่าสุด:</b>\n${escapeHTML(report.newsSummary)}\n\n` +
         `📈 <b>หุ้นที่มีผลงานดีสุด:</b>\n${(report.topPerformers || []).map(p => `• <b>${escapeHTML(p.ticker)}</b>: ${escapeHTML(p.change)} - ${escapeHTML(p.reason)}`).join('\n')}\n\n` +
         `📉 <b>หุ้นที่มีผลงานแย่สุด:</b>\n${(report.bottomPerformers || []).map(p => `• <b>${escapeHTML(p.ticker)}</b>: ${escapeHTML(p.change)} - ${escapeHTML(p.reason)}`).join('\n')}\n\n` +
-        `⚠️ <b>ความเสี่ยง:</b>\n${(report.riskAssessment || []).map(p => `• <b>${escapeHTML(p.ticker)}</b> (${escapeHTML(p.riskLevel)}): ${escapeHTML(p.reason)}`).join('\n')}`;
+        `⚠️ <b>ความเสี่ยง:</b>\n${(report.riskAssessment || []).map(p => `• <b>${escapeHTML(p.ticker)}</b> (${escapeHTML(p.riskLevel)}): ${escapeHTML(p.reason)}`).join('\n')}` +
+        athText;
 
       const res = await fetch(`https://api.telegram.org/bot${cleanToken}/sendMessage`, {
         method: 'POST',
@@ -287,6 +312,52 @@ export const AgentView = ({ portfolio }: { portfolio: PortfolioItem[] }) => {
                 </div>
                 <p className="text-slate-300 leading-relaxed text-sm">{report.newsSummary}</p>
               </div>
+
+              {/* All-Time High (Google Finance) Section */}
+              {Array.isArray(report.athAlerts) && report.athAlerts.filter(a => !a.error && a.distancePct >= -5).length > 0 && (
+                <div className="bg-amber-500/10 rounded-2xl p-5 border border-amber-500/30">
+                  <div className="flex items-center gap-2 mb-3">
+                    <Trophy className="w-5 h-5 text-amber-400" />
+                    <h3 className="font-bold text-amber-300 uppercase tracking-wider text-xs">
+                      แจ้งเตือน All-Time High (Google Finance)
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {report.athAlerts
+                      .filter(a => !a.error && a.distancePct >= -5)
+                      .sort((a, b) => b.distancePct - a.distancePct)
+                      .map((a) => (
+                        <div key={a.ticker} className="bg-slate-900/70 border border-amber-500/20 rounded-xl p-3 flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-mono font-bold text-white text-sm flex items-center gap-1.5">
+                              {a.ticker}
+                              <span className={cn(
+                                "text-[10px] px-1.5 py-0.5 rounded font-bold",
+                                a.isNewAthToday || a.distancePct >= -0.5
+                                  ? "bg-amber-500 text-slate-950"
+                                  : "bg-emerald-500/20 text-emerald-400"
+                              )}>
+                                {a.isNewAthToday || a.distancePct >= -0.5 ? 'NEW ATH!' : `${a.distancePct}%`}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-400 font-mono">
+                              ${a.currentPrice.toFixed(2)} / ATH ${a.athPrice.toFixed(2)}
+                            </div>
+                          </div>
+                          <a
+                            href={a.googleFinanceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-blue-400"
+                            title="ดูบน Google Finance"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 {/* Performance */}

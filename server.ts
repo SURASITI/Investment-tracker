@@ -4,6 +4,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import cron from "node-cron";
 import "dotenv/config";
+import { fetchManyGoogleFinanceATH } from "./server/googleFinance.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,6 +20,39 @@ async function startServer() {
     res.json({ status: "ok" });
   });
 
+  // Google Finance All-Time High Check Endpoint
+  app.post("/api/finance/ath", async (req, res) => {
+    try {
+      const { tickers, forceRefresh } = req.body;
+      const tickerList: string[] = Array.isArray(tickers)
+        ? tickers.map((t) => String(t))
+        : typeof tickers === "string"
+        ? tickers.split(",").map((t) => t.trim())
+        : [];
+
+      const cleaned = tickerList.filter((t) => t && t !== "—").slice(0, 80);
+      if (cleaned.length === 0) {
+        return res.json({
+          checkedAt: new Date().toISOString(),
+          source: "Google Finance",
+          results: [],
+        });
+      }
+
+      const results = await fetchManyGoogleFinanceATH(cleaned, Boolean(forceRefresh));
+      res.json({
+        checkedAt: new Date().toISOString(),
+        source: "Google Finance",
+        results,
+      });
+    } catch (error: any) {
+      console.error("Google Finance ATH Error:", error);
+      res.status(500).json({
+        error: error.message || "Failed to fetch All-Time High data from Google Finance",
+      });
+    }
+  });
+
   app.post("/api/agent/run", async (req, res) => {
     try {
       const { tickers } = req.body;
@@ -27,6 +61,19 @@ async function startServer() {
       }
 
       console.log("Running AI Agent analysis for tickers:", tickers);
+
+      const tickerList = Array.isArray(tickers)
+        ? tickers.map((t) => String(t).trim())
+        : String(tickers)
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean);
+
+      // Fetch real-time ATH data from Google Finance in parallel
+      const athPromise = fetchManyGoogleFinanceATH(tickerList).catch((err) => {
+        console.error("ATH check during agent run failed:", err);
+        return [];
+      });
 
       const { GoogleGenAI } = await import("@google/genai");
       
@@ -45,11 +92,21 @@ async function startServer() {
         }
       });
 
+      const athResults = await athPromise;
+      const athHighlights = athResults
+        .filter((r) => !r.error && r.distancePct >= -5)
+        .map(
+          (r) =>
+            `${r.ticker}: Current $${r.currentPrice}, ATH $${r.athPrice} (${r.athDate}), Distance ${r.distancePct}% [${r.status}]`
+        )
+        .join("; ");
+
       const prompt = `You are a professional stock market agent team. 
-      Analyze the following stock tickers from the user's portfolio: ${tickers}.
+      Analyze the following stock tickers from the user's portfolio: ${tickerList.join(", ")}.
+      ${athHighlights ? `\nGoogle Finance All-Time High (ATH) context: ${athHighlights}` : ""}
       
       Tasks:
-      1. Summarize the most important latest news for these stocks.
+      1. Summarize the most important latest news for these stocks (mention any stocks near or at All-Time High if applicable).
       2. Identify the top 5 price gainers and bottom 5 losers from the last 24 hours.
       3. Identify the 5 riskiest stocks based on today's news/events.
       
@@ -65,7 +122,7 @@ async function startServer() {
       Only return the JSON.`;
 
       const response = await ai.models.generateContent({
-        model: "gemini-3-flash-preview",
+        model: "gemini-4-hydrogen",
         contents: prompt,
         config: {
           responseMimeType: "application/json",
@@ -73,8 +130,15 @@ async function startServer() {
         }
       });
       
-      const text = response.text || "{}";
-      res.json(JSON.parse(text));
+      const rawText = (response.text || "{}")
+        .replace(/^```json\s*/i, "")
+        .replace(/```$/i, "")
+        .trim();
+      const parsed = JSON.parse(rawText);
+      res.json({
+        ...parsed,
+        athAlerts: athResults,
+      });
     } catch (error: any) {
       console.error("Agent Run Error:", error);
       let errMsg = error.message || "Failed to run agent analysis";
@@ -116,12 +180,21 @@ async function startServer() {
           '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
         }[m as keyof typeof m] || m));
 
+        const athSection = Array.isArray(report.athAlerts) && report.athAlerts.filter((a: any) => !a.error && a.distancePct >= -5).length > 0
+          ? `\n\n🏆 <b>แจ้งเตือน All-Time High (Google Finance):</b>\n` +
+            report.athAlerts
+              .filter((a: any) => !a.error && a.distancePct >= -5)
+              .map((a: any) => `• <b>${escapeHTML(a.ticker)}</b>: $${a.currentPrice} (ATH $${a.athPrice}, ${a.distancePct >= -0.5 ? 'NEW ATH!' : `${a.distancePct}%`})`)
+              .join('\n')
+          : '';
+
         finalMessage = `🚀 <b>รายงานรายวันจาก AI หุ้น</b>\n` +
           `📅 ${escapeHTML(report.timestamp)}\n\n` +
           `📰 <b>สรุปข่าวล่าสุด:</b>\n${escapeHTML(report.newsSummary)}\n\n` +
           `📈 <b>หุ้นที่มีผลงานดีสุด:</b>\n${(report.topPerformers || []).map((p: any) => `• <b>${escapeHTML(p.ticker)}</b>: ${escapeHTML(p.change)} - ${escapeHTML(p.reason)}`).join('\n')}\n\n` +
           `📉 <b>หุ้นที่มีผลงานแย่สุด:</b>\n${(report.bottomPerformers || []).map((p: any) => `• <b>${escapeHTML(p.ticker)}</b>: ${escapeHTML(p.change)} - ${escapeHTML(p.reason)}`).join('\n')}\n\n` +
-          `⚠️ <b>ความเสี่ยง:</b>\n${(report.riskAssessment || []).map((p: any) => `• <b>${escapeHTML(p.ticker)}</b> (${escapeHTML(p.riskLevel)}): ${escapeHTML(p.reason)}`).join('\n')}`;
+          `⚠️ <b>ความเสี่ยง:</b>\n${(report.riskAssessment || []).map((p: any) => `• <b>${escapeHTML(p.ticker)}</b> (${escapeHTML(p.riskLevel)}): ${escapeHTML(p.reason)}`).join('\n')}` +
+          athSection;
       }
 
       console.log(`Sending message to external service...`);
