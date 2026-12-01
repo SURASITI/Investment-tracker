@@ -1,6 +1,22 @@
 import type { AthStockData } from "../src/types";
 
-const EXCHANGE_CACHE = new Map<string, string>();
+const EXCHANGE_CACHE = new Map<string, string>([
+  ["AAPL", "NASDAQ"], ["MSFT", "NASDAQ"], ["GOOGL", "NASDAQ"], ["GOOG", "NASDAQ"],
+  ["AMZN", "NASDAQ"], ["NVDA", "NASDAQ"], ["META", "NASDAQ"], ["TSLA", "NASDAQ"],
+  ["AMD", "NASDAQ"], ["PLTR", "NASDAQ"], ["SOFI", "NASDAQ"], ["ORCL", "NYSE"],
+  ["RKLB", "NASDAQ"], ["O", "NYSE"], ["VOO", "NYSEARCA"], ["JEPQ", "NASDAQ"],
+  ["TQQQ", "NASDAQ"], ["INTC", "NASDAQ"], ["MELI", "NASDAQ"], ["BLK", "NYSE"],
+  ["HOOD", "NASDAQ"], ["ASTS", "NASDAQ"], ["FLNC", "NASDAQ"], ["PATH", "NYSE"],
+  ["UNH", "NYSE"], ["BBAI", "NYSE"], ["JMIA", "NYSE"], ["OSCR", "NYSE"],
+  ["VRT", "NYSE"], ["MRK", "NYSE"], ["LRCX", "NASDAQ"], ["HIMS", "NYSE"],
+  ["ELV", "NYSE"], ["NNE", "NASDAQ"], ["NOK", "NYSE"], ["VST", "NYSE"],
+  ["PL", "NYSE"], ["BMNR", "NYSEAMERICAN"], ["STRL", "NASDAQ"], ["CLPT", "NASDAQ"],
+  ["APLD", "NASDAQ"], ["AXON", "NASDAQ"], ["OSS", "NASDAQ"], ["TE", "NYSE"],
+  ["SIDU", "NASDAQ"], ["TEM", "NASDAQ"], ["TGLS", "NYSE"], ["RDW", "NYSE"],
+  ["LEU", "NYSEAMERICAN"], ["EOSE", "NASDAQ"], ["ONDS", "NASDAQ"], ["GEV", "NYSE"],
+  ["RBRK", "NYSE"], ["CTM", "NYSEAMERICAN"], ["RCAT", "NASDAQ"], ["TMDX", "NASDAQ"],
+  ["NVTS", "NASDAQ"], ["SPY", "NYSEARCA"], ["QQQ", "NASDAQ"],
+]);
 const QUOTE_CACHE = new Map<string, { data: AthStockData; expiresAt: number }>();
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -285,7 +301,7 @@ export async function fetchManyGoogleFinanceATH(
   );
 
   const results: AthStockData[] = [];
-  const concurrency = 5;
+  const concurrency = 10;
 
   for (let i = 0; i < uniqueTickers.length; i += concurrency) {
     const chunk = uniqueTickers.slice(i, i + concurrency);

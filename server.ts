@@ -229,6 +229,18 @@ async function startServer() {
     }
   });
 
+  // Ensure /api/* routes always return JSON
+  app.all("/api/*", (req, res) => {
+    res.status(404).json({ error: `API route not found: ${req.method} ${req.path}` });
+  });
+
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith("/api/")) {
+      return res.status(err.status || 500).json({ error: err.message || "Internal server error" });
+    }
+    next(err);
+  });
+
   // Vite middleware
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({

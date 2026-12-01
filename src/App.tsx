@@ -319,24 +319,56 @@ export default function App() {
     setAthError(null);
 
     try {
-      const response = await fetch('/api/finance/ath', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tickers: tickersToCheck, forceRefresh }),
-      });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to check Google Finance ATH');
+      const batchSize = 8;
+      const allResults: AthStockData[] = [];
+      let latestCheckedAt = new Date().toISOString();
+
+      for (let i = 0; i < tickersToCheck.length; i += batchSize) {
+        const chunk = tickersToCheck.slice(i, i + batchSize);
+        const response = await fetch('/api/finance/ath', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tickers: chunk, forceRefresh }),
+        });
+
+        const rawText = await response.text();
+        let data: any = null;
+        if (rawText.trim()) {
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            throw new Error(
+              `เซิร์ฟเวอร์ตอบกลับผิดพลาด (${response.status}) กรุณารีเฟรชหน้าเว็บหรืออัปเดต Shared Link`
+            );
+          }
+        }
+
+        if (!response.ok) {
+          throw new Error(
+            data?.error ||
+              `ไม่สามารถเชื่อมต่อ API ได้ (HTTP ${response.status}) กรุณารอสักครู่แล้วกด "เช็ค ATH" ใหม่อีกครั้ง`
+          );
+        }
+
+        if (!data || !Array.isArray(data.results)) {
+          throw new Error(
+            'ไม่ได้รับข้อมูลจากเซิร์ฟเวอร์ (Empty response) — หากใช้ Shared Link กรุณากด Share > Update link ก่อนใช้งาน'
+          );
+        }
+
+        allResults.push(...data.results);
+        if (data.checkedAt) latestCheckedAt = data.checkedAt;
+        setAthResults([...allResults]);
       }
 
-      const results: AthStockData[] = Array.isArray(data.results) ? data.results : [];
+      const results = allResults;
       setAthResults(results);
-      setAthLastCheckedAt(data.checkedAt);
+      setAthLastCheckedAt(latestCheckedAt);
 
       try {
         localStorage.setItem(
           cacheKey,
-          JSON.stringify({ checkedAt: data.checkedAt, results })
+          JSON.stringify({ checkedAt: latestCheckedAt, results })
         );
       } catch {
         // Ignore storage errors

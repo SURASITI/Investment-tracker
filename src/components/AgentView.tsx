@@ -127,13 +127,21 @@ export const AgentView = ({ portfolio }: { portfolio: PortfolioItem[] }) => {
         body: JSON.stringify({ tickers })
       });
 
-      const data = await response.json();
+      const rawText = await response.text();
+      let data: any = {};
+      if (rawText.trim()) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          throw new Error(`เซิร์ฟเวอร์ตอบกลับผิดพลาด (HTTP ${response.status})`);
+        }
+      }
 
       if (!response.ok) {
         if (data.error?.includes('Quota')) {
           setStatus(`⚠️ ${data.error}`);
         } else {
-          throw new Error(data.error || 'Failed to run agent analysis');
+          throw new Error(data.error || `Failed to run agent analysis (HTTP ${response.status})`);
         }
         return;
       }
