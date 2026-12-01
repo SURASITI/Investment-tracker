@@ -344,6 +344,11 @@ export default function App() {
         }
 
         if (!response.ok) {
+          if (response.status === 405 || response.status === 404) {
+            throw new Error(
+              `โฮสต์นี้ยังไม่ได้รัน API Worker (HTTP ${response.status}) — กรุณา Deploy โปรเจกต์พร้อมไฟล์ wrangler.jsonc และ worker.ts ขึ้น Cloudflare Workers แล้วลองใหม่อีกครั้ง`
+            );
+          }
           throw new Error(
             data?.error ||
               `ไม่สามารถเชื่อมต่อ API ได้ (HTTP ${response.status}) กรุณารอสักครู่แล้วกด "เช็ค ATH" ใหม่อีกครั้ง`

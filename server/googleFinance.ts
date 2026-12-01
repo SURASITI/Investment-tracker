@@ -34,30 +34,37 @@ interface LiveQuote {
 }
 
 async function fetchBatchExecute(rpcId: string, payload: unknown): Promise<any> {
-  const res = await fetch(
-    `https://www.google.com/finance/_/GoogleFinanceUi/data/batchexecute?rpcids=${rpcId}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-      },
-      body:
-        "f.req=" +
-        encodeURIComponent(JSON.stringify([[[rpcId, JSON.stringify(payload), null, "generic"]]])),
-      signal: AbortSignal.timeout(10000),
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const res = await fetch(
+      `https://www.google.com/finance/_/GoogleFinanceUi/data/batchexecute?rpcids=${rpcId}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        },
+        body:
+          "f.req=" +
+          encodeURIComponent(JSON.stringify([[[rpcId, JSON.stringify(payload), null, "generic"]]])),
+        signal: controller.signal,
+      }
+    );
+
+    if (!res.ok) {
+      throw new Error(`Google Finance HTTP ${res.status}`);
     }
-  );
 
-  if (!res.ok) {
-    throw new Error(`Google Finance HTTP ${res.status}`);
+    const text = await res.text();
+    const parsed = JSON.parse(text.replace(/^\)\]\}'\n?/, ""));
+    const innerStr = parsed?.[0]?.[2];
+    return innerStr ? JSON.parse(innerStr) : null;
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  const text = await res.text();
-  const parsed = JSON.parse(text.replace(/^\)\]\}'\n?/, ""));
-  const innerStr = parsed?.[0]?.[2];
-  return innerStr ? JSON.parse(innerStr) : null;
 }
 
 async function fetchQuoteForExchange(symbol: string, exchange: string): Promise<LiveQuote | null> {
